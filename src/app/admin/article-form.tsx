@@ -18,6 +18,9 @@ type Props = {
   action: ArticleAction;
   categories: { id: number; name: string; depth: number }[];
   locale?: Locale;
+  // 新規作成で最初から選んでおく連載（店主が自分の担当連載を持っているとき用）。
+  // 店主は全連載から選べるので、選択肢が1つにならず自動で選ばれないため。
+  presetCategoryId?: number | null;
   initial?: {
     id: number;
     title: string;
@@ -49,7 +52,13 @@ function utcToBrowserInput(utc: string): string {
   );
 }
 
-export function ArticleForm({ action, categories, initial, locale = 'ja' }: Props) {
+export function ArticleForm({
+  action,
+  categories,
+  initial,
+  locale = 'ja',
+  presetCategoryId,
+}: Props) {
   const [state, formAction, pending] = useActionState<
     ArticleFormState,
     FormData
@@ -102,6 +111,8 @@ export function ArticleForm({ action, categories, initial, locale = 'ja' }: Prop
   const defaultCategoryId =
     initial?.categoryId != null
       ? String(initial.categoryId)
+      : presetCategoryId != null && categories.some((c) => c.id === presetCategoryId)
+        ? String(presetCategoryId)
       : categories.length === 1
         ? String(categories[0].id)
         : '';
