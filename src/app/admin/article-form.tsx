@@ -42,7 +42,6 @@ function nowHm(): string {
 
 // DBのUTC文字列 → 日時入力欄の値（書き手のブラウザのローカル時刻）
 // 海外の書き手には「自分の時計の時刻」で見せる方針（2026-09-04 SAKI判断）。
-// ⚠ 投稿一覧や公開ページの日付表示は日本時間のままなので、海外では数字が食い違って見える。
 function utcToBrowserInput(utc: string): string {
   const d = new Date(utc.replace(' ', 'T') + 'Z');
   const pad = (n: number) => String(n).padStart(2, '0');
@@ -50,6 +49,12 @@ function utcToBrowserInput(utc: string): string {
     `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` +
     `T${pad(d.getHours())}:${pad(d.getMinutes())}`
   );
+}
+
+// 端末の時計とUTCの差（分）。夏時間があるので「今」ではなく、選んだ日時の時点の差を使う。
+function browserOffset(input: string): number {
+  const offset = input ? new Date(input).getTimezoneOffset() : NaN;
+  return Number.isNaN(offset) ? new Date().getTimezoneOffset() : offset;
 }
 
 export function ArticleForm({
@@ -74,11 +79,13 @@ export function ArticleForm({
 
   const formRef = useRef<HTMLFormElement>(null);
   const idRef = useRef(initial?.id ? String(initial.id) : '');
-  const publishedAtRef = useRef<HTMLInputElement>(null);
-  const timezoneOffsetInputRef = useRef<HTMLInputElement>(null);
-  const timezoneOffsetRef = useRef(-9 * 60);
-  const timeZoneInputRef = useRef<HTMLInputElement>(null);
-  const timeZoneRef = useRef('');
+  // 公開日時と端末の時間帯は、必ず state で持つ（入力欄を ref で直接書き換えない）。
+  // 直接書き換えると、自動保存などで画面が描き直されたときに初期値（日本時間）へ戻り、
+  // 海外の書き手の日時が日本時間として保存されてしまう（2026-12-25 に修正）。
+  const [publishedAt, setPublishedAt] = useState(initial?.publishedAtInput ?? '');
+  // null＝まだ端末の時間帯を読んでいない（この間、日時欄は日本時間）
+  const [timeZone, setTimeZone] = useState<string | null>(null);
+  const timezoneOffset = timeZone === null ? -9 * 60 : browserOffset(publishedAt);
   const lastSavedRef = useRef<string | null>(null);
   const savingRef = useRef(false);
   const pendingRef = useRef(false);
@@ -87,8 +94,6 @@ export function ArticleForm({
   }, [pending]);
 
   useEffect(() => {
-    const offset = new Date().getTimezoneOffset();
-    timezoneOffsetRef.current = offset;
     // 端末の時間帯の名前（例: 'America/Mexico_City'）。公開日時をこの時間帯の時計で表示するために送る。
     let tz = '';
     try {
@@ -96,15 +101,11 @@ export function ArticleForm({
     } catch {
       // 取れない古いブラウザは空＝日本時間扱い
     }
-    timeZoneRef.current = tz;
-    if (timeZoneInputRef.current) timeZoneInputRef.current.value = tz;
-    if (timezoneOffsetInputRef.current) {
-      timezoneOffsetInputRef.current.value = String(offset);
-    }
+    // 端末の時間帯はブラウザでしか分からないので、表示後に一度だけ反映する。
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setTimeZone(tz);
     if (initial?.publishedAtUtc) {
-      if (publishedAtRef.current) {
-        publishedAtRef.current.value = utcToBrowserInput(initial.publishedAtUtc);
-      }
+      setPublishedAt(utcToBrowserInput(initial.publishedAtUtc));
     }
   }, [initial?.publishedAtUtc]);
 
@@ -156,8 +157,8 @@ export function ArticleForm({
         categoryId: snap.categoryId ? Number(snap.categoryId) : null,
         featuredImage: snap.featuredImage || null,
         publishedAt: snap.publishedAt || null,
-        publishedAtTimezoneOffset: timezoneOffsetRef.current,
-        timeZone: timeZoneRef.current || null,
+        publishedAtTimezoneOffset: browserOffset(snap.publishedAt),
+        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || null,
       });
       if (res.ok) {
         idRef.current = String(res.id);
@@ -176,7 +177,13 @@ export function ArticleForm({
 
   useEffect(() => {
     if (!autosaveEnabled) return;
-    lastSavedRef.current = JSON.stringify(readSnapshot());
+    // この時点の日時欄はまだ日本時間なので、直後に入る端末の時刻に置き換えて覚える
+    // （ずれていると、下書きを開いただけで自動保存が走ってしまう）。
+    const snap = readSnapshot();
+    if (snap && initial?.publishedAtUtc) {
+      snap.publishedAt = utcToBrowserInput(initial.publishedAtUtc);
+    }
+    lastSavedRef.current = JSON.stringify(snap);
     const timer = setInterval(runAutosave, 10000);
     const onHide = () => {
       if (document.visibilityState === 'hidden') void runAutosave();
@@ -241,12 +248,12 @@ export function ArticleForm({
     <form ref={formRef} action={formAction} className="flex flex-col gap-4">
       <input type="hidden" name="id" value={articleId} readOnly />
       <input
-        ref={timezoneOffsetInputRef}
         type="hidden"
         name="publishedAtTimezoneOffset"
-        defaultValue="-540"
+        value={String(timezoneOffset)}
+        readOnly
       />
-      <input ref={timeZoneInputRef} type="hidden" name="timeZone" defaultValue="" />
+      <input type="hidden" name="timeZone" value={timeZone ?? ''} readOnly />
 
       <label className="flex flex-col gap-1 text-sm">
         {t('article.titleLabel', locale)}
@@ -272,10 +279,10 @@ export function ArticleForm({
       <label className="flex flex-col gap-1 text-sm">
         {t('article.publishedAtLabel', locale)}
         <input
-          ref={publishedAtRef}
           type="datetime-local"
           name="publishedAt"
-          defaultValue={initial?.publishedAtInput ?? ''}
+          value={publishedAt}
+          onChange={(e) => setPublishedAt(e.target.value)}
           className="w-fit rounded-md border border-zinc-300 px-3 py-2 text-base outline-none focus:border-zinc-500"
         />
         <span className="text-xs text-zinc-500">
